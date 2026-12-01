@@ -12,7 +12,8 @@
         "Unity.Recorder.Editor",
         "MapboxImageryModule",
         "Unity.Collections",
-        "MapboxVectorModule"
+        "MapboxVectorModule",
+        "MapboxTestUtils"
     ],
     "includePlatforms": [
         "Editor"
@@ -22,6 +23,7 @@
     "overrideReferences": true,
     "precompiledReferences": [
         "nunit.framework.dll",
+        "Newtonsoft.Json.dll",
         "Mapbox.VectorTile.VectorTileReader.dll",
         "Mapbox.VectorTile.Geometry.dll"
     ],

@@ -59,7 +59,7 @@ namespace Mapbox.VectorModule
 			_tilesToRemove = new List<CanonicalTileId>(10);
 		}
 
-		public virtual IEnumerator Initialize()
+		public virtual IEnumerator Initialize(ITileLifecycleSource tileLifecycle)
 		{
 			if (_vectorSource != null)
 			{
@@ -181,9 +181,14 @@ namespace Mapbox.VectorModule
 				return;
 			}
 			_isActive = false;
+			//the source is this module's own (MapUnityService hands out one per GetVectorSource
+			//call), so tear it down here like LandmarksLayerModule does with its building source.
+			//Unsubscribe first: destroying the source disposes its cache, and that must not call
+			//back into a module that is being torn down
 			if (_vectorSource != null)
 			{
 				_vectorSource.CacheItemDisposed -= ClearDisposedDataVisual;
+				_vectorSource.OnDestroy();
 			}
 			foreach (var tasks in _activeTasks.Values)
 			{
@@ -374,7 +379,11 @@ namespace Mapbox.VectorModule
 		{
 			if (_readyTiles.Contains(tileId))
 			{
-				callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.Success));
+				//AlreadyGenerated rather than Success: nothing was generated here, so there are
+				//no GeneratedObjects to hand back, and Success is the one member that promises
+				//there are. The tile is ready either way, which is what separates this from
+				//AlreadyInProgress below.
+				callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.AlreadyGenerated));
 			}
 			else if (!_generationTokens.ContainsKey(tileId) && !IsMeshGenInWork(vectorData.TileId))
 			{
@@ -641,6 +650,14 @@ namespace Mapbox.VectorModule
                 return;
             }
 
+            // Worker-local decode, handed to the completion callback through the closure. The
+            // VectorData belongs to the source's cache and is handed to every consumer of the tile,
+            // so nothing is written back into it; each consumer keeps its own parsed tile.
+            Mapbox.VectorTile.VectorTile vectorTile = null;
+            // Two-step declaration: the DataCompleted closure below identifies the exact
+            // in-flight wrapper for IsCurrentTask/RemoveCurrentTask, and upstream changed
+            // DataCompleted's delegate to hand back the underlying TPL Task instead of
+            // the wrapper (the `task` parameter), so the closure still needs this one.
             MeshGenTaskWrapper<MeshGenTaskWrapperResult> meshTask = null;
             meshTask = new MeshGenTaskWrapper<MeshGenTaskWrapperResult>()
             {
@@ -651,7 +668,7 @@ namespace Mapbox.VectorModule
                     try
                     {
                         var decompressed = Compression.Decompress(data.Data);
-                        data.VectorTileData = new Mapbox.VectorTile.VectorTile(decompressed);
+                        vectorTile = new Mapbox.VectorTile.VectorTile(decompressed);
                     }
                     catch (Exception e)
                     {
@@ -662,7 +679,7 @@ namespace Mapbox.VectorModule
 
                     try
                     {
-                        var layers = data.VectorTileData.LayerNames();
+                        var layers = vectorTile.LayerNames();
                         foreach (var layerName in layers)
                         {
                             if (_layerVisualizers.TryGetValue(layerName, out var layerVisualizers))
@@ -675,7 +692,7 @@ namespace Mapbox.VectorModule
 		                            if (layerVisualizer.Active)
 		                            {
 			                            var key = layerVisualizers.Count > 1 ? $"{layerName}_{vi}" : layerName;
-			                            result.Data.Add(key, layerVisualizer.CreateMesh(data.TileId, data.VectorTileData.GetLayer(layerName)));
+			                            result.Data.Add(key, layerVisualizer.CreateMesh(data.TileId, vectorTile.GetLayer(layerName)));
 		                            }
 	                            }
                             }
@@ -705,15 +722,16 @@ namespace Mapbox.VectorModule
                         return;
                     }
                     RemoveCurrentTask(data.TileId, meshTask);
-					
-                    if (taskResult.ResultType == TaskResultType.Cancelled || meshTask.IsCancelled || (task != null && task.IsCanceled))
+
+                    if (taskResult.ResultType == TaskResultType.Cancelled || (task != null && task.IsCanceled))
                     {
 	                    var failResult = new MeshGenerationTaskResult(TaskResultType.Cancelled);
 	                    callback(failResult);
 	                    return;
                     }
                     
-                    if (taskResult.ResultType == TaskResultType.MeshGenerationFailure)
+                    if (taskResult.ResultType == TaskResultType.MeshGenerationFailure ||
+                        taskResult.ResultType == TaskResultType.DataProcessingFailure)
                     {
                         var failResult = new MeshGenerationTaskResult(taskResult.ResultType);
                         foreach (var e in taskResult.GetExceptions())
@@ -727,27 +745,39 @@ namespace Mapbox.VectorModule
                     }
                     
 					
-                    var resultGameObjects = new List<GameObject>();
-                    foreach (var layerName in data.VectorTileData.LayerNames())
+                    try
                     {
-                        if (_layerVisualizers.TryGetValue(layerName, out var layerVisualizers))
-                        {
-	                        for (var vi = 0; vi < layerVisualizers.Count; vi++)
+	                    var resultGameObjects = new List<GameObject>();
+	                    foreach (var layerName in vectorTile.LayerNames())
+	                    {
+	                        if (_layerVisualizers.TryGetValue(layerName, out var layerVisualizers))
 	                        {
-		                        var key = layerVisualizers.Count > 1 ? $"{layerName}_{vi}" : layerName;
-		                        if (!taskResult.Data.TryGetValue(key, out var tileMeshData))
-			                        continue;
-		                        var layerVisualizer = layerVisualizers[vi];
-		                        var layerGameObjects = layerVisualizer.CreateGo(data.TileId, tileMeshData);
-		                        foreach (var gameObject in layerGameObjects)
+		                        for (var vi = 0; vi < layerVisualizers.Count; vi++)
 		                        {
-			                        gameObject.SetActive(false);
-			                        resultGameObjects.Add(gameObject);
+			                        var key = layerVisualizers.Count > 1 ? $"{layerName}_{vi}" : layerName;
+			                        if (!taskResult.Data.TryGetValue(key, out var tileMeshData))
+				                        continue;
+			                        var layerVisualizer = layerVisualizers[vi];
+			                        if (layerVisualizer.ContainsVisualFor(data.TileId))
+				                        continue;
+			                        var layerGameObjects = layerVisualizer.CreateGo(data.TileId, tileMeshData);
+			                        foreach (var gameObject in layerGameObjects)
+			                        {
+				                        gameObject.SetActive(false);
+				                        resultGameObjects.Add(gameObject);
+			                        }
 		                        }
 	                        }
-                        }
+	                    }
+	                    callback(new MeshGenerationTaskResult(TaskResultType.Success, resultGameObjects));
                     }
-                    callback(new MeshGenerationTaskResult(TaskResultType.Success, resultGameObjects));
+                    catch (Exception e)
+                    {
+	                    Debug.LogError($"[VLM] CreateGo failed for tile {data.TileId}: {e}");
+	                    var failResult = new MeshGenerationTaskResult(TaskResultType.MeshGenerationFailure);
+	                    failResult.AddException(e);
+	                    callback(failResult);
+                    }
                     
                 }
             };
