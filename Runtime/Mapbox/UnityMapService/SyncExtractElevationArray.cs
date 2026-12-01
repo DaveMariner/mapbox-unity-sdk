@@ -60,6 +60,9 @@ namespace Mapbox.UnityMapService
 		// min/max in the same pass so we don't re-iterate on the C# side.
 		private static void RunDecodeJob(NativeArray<byte> rgbData, int width, float[] heightData, out float min, out float max)
 		{
+			// Reconcile Mapbox's fully-sea-level edge rows/columns in place before
+			// decoding, so heights and the in-pass min/max see corrected data.
+			TerrainEdgeReconciler.ReconcileEdges(rgbData, width);
 			var length = width * width;
 			var heightNative = new NativeArray<float>(length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
 			var minMax = new NativeArray<float>(2, Allocator.TempJob);

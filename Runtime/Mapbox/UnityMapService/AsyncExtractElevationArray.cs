@@ -2,6 +2,7 @@ using System;
 using Mapbox.BaseModule.Data.DataFetchers;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -68,6 +69,11 @@ namespace Mapbox.UnityMapService
 
 		private static void RunDecodeJob(NativeArray<Color32> data, int width, float[] heightData, out float min, out float max)
 		{
+			// Reconcile Mapbox's fully-sea-level edge rows/columns in place before
+			// decoding, so heights and the in-pass min/max see corrected data. The
+			// Color32 readback reinterprets to the same byte layout the sync path
+			// decodes (channels at bytes +1/+2/+3).
+			TerrainEdgeReconciler.ReconcileEdges(data.Reinterpret<byte>(UnsafeUtility.SizeOf<Color32>()), width);
 			var length = width * width;
 			var heightNative = new NativeArray<float>(length, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
 			var minMax = new NativeArray<float>(2, Allocator.TempJob);

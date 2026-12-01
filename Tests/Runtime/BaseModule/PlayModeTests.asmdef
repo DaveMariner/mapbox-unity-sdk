@@ -11,6 +11,7 @@
         "Unity.Recorder",
         "Unity.Recorder.Editor",
         "MapboxImageryModule",
+        "Unity.Collections",
         "MapboxVectorModule"
     ],
     "includePlatforms": [
