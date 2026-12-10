@@ -38,6 +38,8 @@ namespace Mapbox.ImageModule.Terrain.TerrainStrategies
 
 	public class ElevatedTerrainStrategy : TerrainStrategy, IElevationBasedTerrainStrategy
 	{
+		public static event Action<UnityMapTile> TerrainColliderReady;
+
 		[SerializeField]
 		protected ElevationLayerProperties _elevationOptions = new ElevationLayerProperties();
 		
@@ -630,7 +632,7 @@ namespace Mapbox.ImageModule.Terrain.TerrainStrategies
 #endif
 					CookingOptions = TerrainColliderCookingOptions
 				}.Schedule();
-				Runnable.Instance.StartCoroutine(CompleteBakeAndAssign(meshCollider, mesh, handle, buildVersion));
+				Runnable.Instance.StartCoroutine(CompleteBakeAndAssign(tile, meshCollider, mesh, handle, buildVersion));
 			}
 			else
 			{
@@ -638,6 +640,7 @@ namespace Mapbox.ImageModule.Terrain.TerrainStrategies
 				// reassignment is a no-op.
 				meshCollider.sharedMesh = null;
 				meshCollider.sharedMesh = mesh;
+				TerrainColliderReady?.Invoke(tile);
 			}
 		}
 
@@ -794,7 +797,7 @@ namespace Mapbox.ImageModule.Terrain.TerrainStrategies
 		/// we destroy it once we've swapped in the new one, since each async build
 		/// allocates a fresh Mesh.
 		/// </summary>
-		private IEnumerator CompleteBakeAndAssign(MeshCollider meshCollider, Mesh mesh, JobHandle handle, int buildVersion)
+		private IEnumerator CompleteBakeAndAssign(UnityMapTile tile, MeshCollider meshCollider, Mesh mesh, JobHandle handle, int buildVersion)
 		{
 			while (!handle.IsCompleted)
 			{
@@ -826,6 +829,7 @@ namespace Mapbox.ImageModule.Terrain.TerrainStrategies
 			{
 				UnityEngine.Object.Destroy(previous);
 			}
+			TerrainColliderReady?.Invoke(tile);
 		}
 
 		private void CreateElevatedMesh(UnityMapTile tile)
