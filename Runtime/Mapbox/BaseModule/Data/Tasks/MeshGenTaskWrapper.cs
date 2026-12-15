@@ -93,6 +93,12 @@ namespace Mapbox.BaseModule.Data.Tasks
         /// building", which is the difference a caller deciding whether to retry needs.
         /// Callers should still record the tile as resolved, or they will regenerate it forever.
         /// </summary>
-        NoData
+        NoData,
+
+        /// <summary>
+        /// No visualizer stage could run because its asynchronous dependency is not ready yet.
+        /// The tile is not complete; callers should yield and retry readiness.
+        /// </summary>
+        Deferred
     }
 }

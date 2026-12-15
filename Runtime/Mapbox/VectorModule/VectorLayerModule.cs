@@ -34,6 +34,8 @@ namespace Mapbox.VectorModule
 		private List<CanonicalTileId> _tilesToRemove;
 		private readonly LinkedList<CanonicalTileId> _warmTiles = new LinkedList<CanonicalTileId>();
 		private readonly Dictionary<CanonicalTileId, LinkedListNode<CanonicalTileId>> _warmTileNodes = new Dictionary<CanonicalTileId, LinkedListNode<CanonicalTileId>>();
+		private readonly Dictionary<CanonicalTileId, HashSet<IVectorLayerVisualizer>> _completedVisualizers = new Dictionary<CanonicalTileId, HashSet<IVectorLayerVisualizer>>();
+		private readonly Dictionary<CanonicalTileId, List<GameObject>> _generatedObjects = new Dictionary<CanonicalTileId, List<GameObject>>();
 		private readonly Dictionary<CanonicalTileId, object> _generationTokens = new Dictionary<CanonicalTileId, object>();
 		private readonly Dictionary<object, List<Action<MeshGenerationTaskResult>>> _generationWaiters = new Dictionary<object, List<Action<MeshGenerationTaskResult>>>();
 		private bool _warmRetentionSupported;
@@ -94,8 +96,7 @@ namespace Mapbox.VectorModule
 
 				//this is wrong, it feels wrong
 				//tile doesn't need data, only yhe visual object. why are we checking for data
-				if (_vectorSource.GetInstantData(targetId, out var instantData) &&
-				    unityTile.TerrainContainer.State == TileContainerState.Final)
+				if (_vectorSource.GetInstantData(targetId, out var instantData))
 				{
 					if (!IsMeshGenInWork(targetId))
 					{
@@ -202,6 +203,8 @@ namespace Mapbox.VectorModule
 			_warmTileNodes.Clear();
 			CompleteAllGenerationWaiters(new MeshGenerationTaskResult(TaskResultType.Cancelled));
 			_generationTokens.Clear();
+			_completedVisualizers.Clear();
+			_generatedObjects.Clear();
 			foreach (var pair in _layerVisualizers)
 			{
 				foreach (var visualizer in pair.Value)
@@ -385,11 +388,35 @@ namespace Mapbox.VectorModule
 				//AlreadyInProgress below.
 				callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.AlreadyGenerated));
 			}
+			else if (vectorData.Data == null)
+			{
+				MarkVisualizersComplete(tileId, _layerVisualizers.Values.SelectMany(x => x).Where(x => x.Active));
+				_readyTiles.Add(tileId);
+				OnVectorMeshCreated(tileId, null);
+				UpdateForView(tileId, _mapInformation);
+				callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.Success));
+			}
 			else if (!_generationTokens.ContainsKey(tileId) && !IsMeshGenInWork(vectorData.TileId))
 			{
+				var visualizersToProcess = GetReadyVisualizers(tileId);
+				if (visualizersToProcess.Count == 0)
+				{
+					if (AreAllVisualizersComplete(tileId))
+					{
+						_readyTiles.Add(tileId);
+						UpdateForView(tileId, _mapInformation);
+						callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.AlreadyGenerated));
+					}
+					else
+					{
+						callback?.Invoke(new MeshGenerationTaskResult(TaskResultType.Deferred));
+					}
+					return;
+				}
+
 				var generationToken = new object();
 				_generationTokens[tileId] = generationToken;
-				MeshGeneration(vectorData, (result =>
+				MeshGeneration(vectorData, visualizersToProcess, (result =>
 				{
 					var isCurrentGeneration = _generationTokens.TryGetValue(tileId, out var currentToken) &&
 						ReferenceEquals(generationToken, currentToken);
@@ -412,9 +439,24 @@ namespace Mapbox.VectorModule
 						switch (result.ResultType)
 						{
 							case TaskResultType.Success:
-								_readyTiles.Add(tileId);
-								OnVectorMeshCreated(tileId, result.GeneratedObjects);
-								UpdateForView(tileId, _mapInformation);
+									MarkVisualizersComplete(tileId, visualizersToProcess);
+									if (result.GeneratedObjects != null)
+									{
+										if (!_generatedObjects.TryGetValue(tileId, out var generatedObjects))
+										{
+											generatedObjects = new List<GameObject>();
+											_generatedObjects.Add(tileId, generatedObjects);
+										}
+										generatedObjects.AddRange(result.GeneratedObjects);
+									}
+									if (AreAllVisualizersComplete(tileId))
+									{
+										_readyTiles.Add(tileId);
+										_generatedObjects.TryGetValue(tileId, out var completedObjects);
+										OnVectorMeshCreated(tileId, completedObjects ?? result.GeneratedObjects);
+										_generatedObjects.Remove(tileId);
+										UpdateForView(tileId, _mapInformation);
+									}
 								break;
 							case TaskResultType.DataProcessingFailure:
 							case TaskResultType.MeshGenerationFailure:
@@ -464,6 +506,53 @@ namespace Mapbox.VectorModule
 			}
 		}
 
+		private HashSet<IVectorLayerVisualizer> GetReadyVisualizers(CanonicalTileId tileId)
+		{
+			var ready = new HashSet<IVectorLayerVisualizer>();
+			_completedVisualizers.TryGetValue(tileId, out var completed);
+			foreach (var visualizer in _layerVisualizers.Values.SelectMany(x => x))
+			{
+				if (!visualizer.Active || visualizer.ContainsVisualFor(tileId) || completed?.Contains(visualizer) == true)
+				{
+					continue;
+				}
+
+				if (visualizer is IAsyncDependentVectorLayerVisualizer dependency && !dependency.IsReadyForTile(tileId))
+				{
+					continue;
+				}
+
+				ready.Add(visualizer);
+			}
+
+			return ready;
+		}
+
+		private bool AreAllVisualizersComplete(CanonicalTileId tileId)
+		{
+			_completedVisualizers.TryGetValue(tileId, out var completed);
+			foreach (var visualizer in _layerVisualizers.Values.SelectMany(x => x))
+			{
+				if (visualizer.Active && !visualizer.ContainsVisualFor(tileId) && completed?.Contains(visualizer) != true)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		private void MarkVisualizersComplete(CanonicalTileId tileId, IEnumerable<IVectorLayerVisualizer> visualizers)
+		{
+			if (!_completedVisualizers.TryGetValue(tileId, out var completed))
+			{
+				completed = new HashSet<IVectorLayerVisualizer>();
+				_completedVisualizers.Add(tileId, completed);
+			}
+
+			completed.UnionWith(visualizers);
+		}
+
 		private void CompleteAllGenerationWaiters(MeshGenerationTaskResult result)
 		{
 			var tokens = _generationWaiters.Keys.ToArray();
@@ -509,6 +598,13 @@ namespace Mapbox.VectorModule
 					yield return null;
 					continue;
 				}
+				if (_isActive && !_readyTiles.Contains(tileId) &&
+				    (generationResult?.ResultType == TaskResultType.Success || generationResult?.ResultType == TaskResultType.Deferred ||
+				     generationResult?.ResultType == TaskResultType.AlreadyGenerated))
+				{
+					yield return null;
+					continue;
+				}
 				callback?.Invoke(generationResult);
 				yield break;
 			}
@@ -528,9 +624,11 @@ namespace Mapbox.VectorModule
 				CompleteGenerationWaiters(generationToken, new MeshGenerationTaskResult(TaskResultType.Cancelled));
 			}
 			RemoveWarmTile(tileId);
+			var hadCompletedVisualizers = _completedVisualizers.Remove(tileId);
+			_generatedObjects.Remove(tileId);
 			var hadReadyVisual = _readyTiles.Remove(tileId);
 			var hadTasks = _activeTasks.TryGetValue(tileId, out var tasks);
-			if (!hadReadyVisual && !hadTasks)
+			if (!hadReadyVisual && !hadTasks && !hadCompletedVisualizers)
 			{
 				return;
 			}
@@ -643,6 +741,12 @@ namespace Mapbox.VectorModule
 		}
 		
 		protected virtual void MeshGeneration(VectorData data, Action<MeshGenerationTaskResult> callback)
+		{
+			MeshGeneration(data, null, callback);
+		}
+
+		protected virtual void MeshGeneration(VectorData data, HashSet<IVectorLayerVisualizer> visualizersToProcess,
+			Action<MeshGenerationTaskResult> callback)
         {
             if (data.Data == null)
             {
@@ -687,6 +791,10 @@ namespace Mapbox.VectorModule
 	                            for (var vi = 0; vi < layerVisualizers.Count; vi++)
 	                            {
 		                            var layerVisualizer = layerVisualizers[vi];
+			                            if (visualizersToProcess != null && !visualizersToProcess.Contains(layerVisualizer))
+			                            {
+				                            continue;
+			                            }
 		                            if (layerVisualizer.ContainsVisualFor(data.TileId))
 			                            continue;
 		                            if (layerVisualizer.Active)

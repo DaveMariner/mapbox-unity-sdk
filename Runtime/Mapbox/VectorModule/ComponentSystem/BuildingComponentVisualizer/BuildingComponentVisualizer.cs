@@ -25,6 +25,17 @@ namespace Mapbox.VectorModule.ComponentSystem.BuildingComponentVisualizer
             _buildingSettings = settings ?? new BuildingComponentSettings();
         }
 
+        public override bool IsReadyForTile(CanonicalTileId tileId)
+        {
+            if (!_buildingSettings.EnableTerrainSnapping)
+            {
+                return true;
+            }
+
+            var tryQueryElevation = _mapInformation?.TryQueryElevation;
+            return tryQueryElevation != null && tryQueryElevation(tileId, 0.5f, 0.5f, out _);
+        }
+
         public override MeshData CreateMesh(CanonicalTileId tileId, VectorTileLayer layer)
         {
             int heightTagIndex = -1;

@@ -25,6 +25,16 @@ namespace Mapbox.VectorModule
         bool ContainsVisualFor(CanonicalTileId dataTileId);
     }
 
+    /// <summary>
+    /// Optional readiness check for visualizers whose mesh generation depends on data that may
+    /// become available after the vector tile itself (for example, asynchronously extracted
+    /// terrain elevation).
+    /// </summary>
+    public interface IAsyncDependentVectorLayerVisualizer
+    {
+        bool IsReadyForTile(CanonicalTileId tileId);
+    }
+
     /// <summary>Explicit support for retaining generated visuals independently of source data.</summary>
     public interface IWarmVectorLayerVisualizer
     {

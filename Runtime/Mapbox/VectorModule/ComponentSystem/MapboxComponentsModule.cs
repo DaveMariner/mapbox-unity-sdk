@@ -23,6 +23,13 @@ namespace Mapbox.VectorModule.ComponentSystem
 
         protected override void MeshGeneration(VectorData data, Action<MeshGenerationTaskResult> callback)
         {
+            MeshGeneration(data, null, callback);
+        }
+
+        protected override void MeshGeneration(VectorData data,
+            HashSet<IVectorLayerVisualizer> visualizersToProcess,
+            Action<MeshGenerationTaskResult> callback)
+        {
             MeshGenTaskWrapper<BuildingLayerTaskResult> meshTask = null;
             meshTask = new MeshGenTaskWrapper<BuildingLayerTaskResult>()
             {
@@ -41,6 +48,7 @@ namespace Mapbox.VectorModule.ComponentSystem
                             {
                                 var visualizer = (MapboxComponentVisualizer)layerVisualizer;
                                 if (visualizer == null || !visualizer.Active ||
+                                    (visualizersToProcess != null && !visualizersToProcess.Contains(visualizer)) ||
                                     visualizer.ContainsVisualFor(data.TileId))
                                     continue;
 

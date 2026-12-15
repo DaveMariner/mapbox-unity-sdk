@@ -8,6 +8,7 @@ using Mapbox.BaseModule.Data;
 using Mapbox.BaseModule.Data.Tiles;
 using Mapbox.BaseModule.Unity;
 using Mapbox.VectorModule.MeshGeneration;
+using Mapbox.VectorModule.MeshGeneration.MeshModifiers;
 using Mapbox.VectorTile;
 
 namespace Mapbox.VectorModule
@@ -19,7 +20,7 @@ namespace Mapbox.VectorModule
     }
 
     [Serializable]
-    public class VectorLayerVisualizer : IVectorLayerVisualizer, IWarmVectorLayerVisualizer
+    public class VectorLayerVisualizer : IVectorLayerVisualizer, IWarmVectorLayerVisualizer, IAsyncDependentVectorLayerVisualizer
     {
         public Dictionary<int, ModifierStack> GetModStacks => _stackList;
         public string VectorLayerName => _vectorLayerName;
@@ -127,6 +128,35 @@ namespace Mapbox.VectorModule
         public bool ContainsVisualFor(CanonicalTileId dataTileId)
         {
             return _results.ContainsKey(dataTileId);
+        }
+
+        public virtual bool IsReadyForTile(CanonicalTileId tileId)
+        {
+            foreach (var stack in _stackList.Values)
+            {
+                var hasTerrainSnapModifier = false;
+                if (stack.MeshModifiers != null)
+                {
+                    foreach (var modifier in stack.MeshModifiers)
+                    {
+                        if (modifier is ISnapTerrainModifier)
+                        {
+                            hasTerrainSnapModifier = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!hasTerrainSnapModifier) continue;
+
+                var tryQueryElevation = _mapInformation?.TryQueryElevation;
+                if (tryQueryElevation == null || !tryQueryElevation(tileId, 0.5f, 0.5f, out _))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public IEnumerator Initialize()
